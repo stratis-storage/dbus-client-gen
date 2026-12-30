@@ -55,3 +55,33 @@ class DeterministicTestCase(unittest.TestCase):
             GMOQuery(
                 "interface_name", {"prop_name": "prop_value"}
             ).require_unique_match().search({})
+
+    def test_callable_predicate_and_or_composition(self):
+        """
+        Test callable property predicates and OR/AND query composition.
+        """
+        objects = {
+            "op1": {"iface": {"name": "alpha", "size": 10}},
+            "op2": {"iface": {"name": "beta", "size": 25}},
+            "op3": {"iface": {"name": "gamma", "size": 50}},
+        }
+
+        in_list_query = GMOQuery("iface", {"name": lambda v: v in {"alpha", "gamma"}})
+        self.assertEqual(
+            [op for (op, _) in in_list_query.search(objects)],
+            ["op1", "op3"],
+        )
+
+        or_query = GMOQuery("iface", {"name": "alpha"}) | GMOQuery(
+            "iface", {"name": "beta"}
+        )
+        self.assertEqual(
+            [op for (op, _) in or_query.search(objects)],
+            ["op1", "op2"],
+        )
+
+        and_query = or_query & GMOQuery("iface", {"size": lambda s: s >= 20})
+        self.assertEqual(
+            [op for (op, _) in and_query.search(objects)],
+            ["op2"],
+        )
