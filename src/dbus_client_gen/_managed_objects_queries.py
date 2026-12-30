@@ -23,49 +23,96 @@ class GMOQuery:
     call.
     """
 
-    def __init__(self, interface_name: str, props: Mapping[str, Any]):
+    def __init__(
+        self,
+        interface_name: str,
+        props: Mapping[str, Any],
+        *,
+        _filter_func: Optional[Callable[[Mapping[str, Mapping[str, Any]]], bool]] = None,
+    ):
         """
         Initialize the query with its function, which is run on a single
         entry in the GetManagedObjects result. The function is generated from
         interface_name and props.
 
+        Each property value in ``props`` may be either an exact value to
+        compare with ``==`` or a callable predicate ``(value) -> bool``.
+
         :param str interface_name: the particular interface
         :param dict props: properties of the interface on which to match
         """
 
-        def filter_func(data: Mapping[str, Mapping[str, Any]]) -> bool:
-            """
-            Returns true if an item should be kept, false otherwise.
+        if _filter_func is None:
+            def filter_func(data: Mapping[str, Mapping[str, Any]]) -> bool:
+                """
+                Returns true if an item should be kept, false otherwise.
 
-            :returns: true for acceptance, false for rejection
-            :rtype: bool
-            :raises DbusClientMissingSearchPropertiesError:
-            """
-            if interface_name not in data:
-                return False
-            sub_table = data[interface_name]
+                :returns: true for acceptance, false for rejection
+                :rtype: bool
+                :raises DbusClientMissingSearchPropertiesError:
+                """
+                if interface_name not in data:
+                    return False
+                sub_table = data[interface_name]
 
-            try:
-                return all(sub_table[key] == value for (key, value) in props.items())
-            except KeyError as err:
-                fmt_str = (
-                    'Missing properties in data for some object in interface "%s": %s'
-                )
-                missing = ", ".join(
-                    str(x)
-                    for x in frozenset(props.keys()) - frozenset(sub_table.keys())
-                )
-                raise DbusClientMissingSearchPropertiesError(
-                    fmt_str % (interface_name, missing),
-                    interface_name,
-                    list(props.keys()),
-                    list(sub_table.keys()),
-                ) from err
+                try:
+                    return all(
+                        bool(value(sub_table[key]))
+                        if callable(value)
+                        else sub_table[key] == value
+                        for (key, value) in props.items()
+                    )
+                except KeyError as err:
+                    fmt_str = (
+                        'Missing properties in data for some object in interface "%s": %s'
+                    )
+                    missing = ", ".join(
+                        str(x)
+                        for x in frozenset(props.keys()) - frozenset(sub_table.keys())
+                    )
+                    raise DbusClientMissingSearchPropertiesError(
+                        fmt_str % (interface_name, missing),
+                        interface_name,
+                        list(props.keys()),
+                        list(sub_table.keys()),
+                    ) from err
+
+            _filter_func = filter_func
 
         self._interface_name = interface_name
         self._props = props
-        self._filter_func = filter_func
+        self._filter_func = _filter_func
         self._require_unique = False
+
+    def __or__(self, other: "GMOQuery") -> "GMOQuery":
+        """
+        Combine two queries with logical OR so an object matches if either
+        query accepts it.
+        """
+        if not isinstance(other, GMOQuery):
+            return NotImplemented
+        left_filter = self._filter_func
+        right_filter = other._filter_func
+        return GMOQuery(
+            f"({self._interface_name} | {other._interface_name})",
+            {},
+            _filter_func=lambda data: left_filter(data) or right_filter(data),
+        )
+
+    def __and__(self, other: "GMOQuery") -> "GMOQuery":
+        """
+        Combine two queries with logical AND so an object matches only if both
+        queries accept it.
+        """
+        if not isinstance(other, GMOQuery):
+            return NotImplemented
+        left_filter = self._filter_func
+        right_filter = other._filter_func
+        return GMOQuery(
+            f"({self._interface_name} & {other._interface_name})",
+            {},
+            _filter_func=lambda data: left_filter(data) and right_filter(data),
+        )
 
     def require_unique_match(self, value: Optional[bool] = True):
         """
